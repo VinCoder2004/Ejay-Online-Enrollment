@@ -14,6 +14,19 @@ Opening index.html via file:// will not work because it uses ES modules.
 ## Updating an existing project
 If you ran an older schema.sql, also run `supabase/migration-002.sql` once (adds the `type` column).
 
+Then run `supabase/migration-003-exam-booking.sql` once (adds exam slots, bookings, the applicant `stage`, and
+protection so students cannot change their own stage/status through the API). It is safe to re-run.
+
+## Admission test booking (first-year / transferee)
+Flow: campus and program, info, photo, pick an exam slot, confirm, receipt (date, time, venue, room, QR, what to bring).
+After the exam, staff move the applicant forward; only `qualified` applicants unlock the Registrar/Guidance/Medical uploads.
+
+Staff, in the Supabase table editor:
+1. `exam_slots`: add batches (campus must match exactly: `Talisay (Main) Campus`, `Alijis Campus`, `Binalbagan Campus`,
+   `Fortune Towne Campus`). One venue can have many batches; set `capacity` per batch. Close a batch with `is_open = false`.
+2. `exam_bookings.room` (per applicant) or `exam_slots.room` (whole batch): the room shows on the applicant's receipt.
+3. `enrollments.stage`: `exam_taken` -> `screening` -> `qualified` (or `not_qualified`).
+
 ## Notes
 - Progress saves after every step, so users can leave and resume.
 - Uploads go to the private `requirements` bucket under the user's own folder.

@@ -803,3 +803,104 @@ tfoot td {
 [hidden] {
   display: none !important;
 }
+
+/* admission test booking */
+.slotday {
+  margin: 20px 0 8px;
+  font-size: 13px;
+  color: var(--green-dark);
+}
+.pick:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.exam {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--green-light);
+}
+.exam dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+.exam dt {
+  color: var(--muted);
+}
+.exam dd {
+  margin: 0;
+  font-weight: 600;
+}
+.qr {
+  text-align: center;
+}
+.qr img {
+  width: 120px;
+  height: 120px;
+  padding: 6px;
+  border-radius: 8px;
+  background: #fff;
+  image-rendering: pixelated;
+}
+.qr small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.track {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.track li {
+  flex: 1;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.track i {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: 0 auto 6px;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: #fff;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 600;
+}
+.track svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.track li.done,
+.track li.on {
+  color: var(--green-dark);
+}
+.track li.done i {
+  background: var(--green);
+  border-color: var(--green);
+}
+.track li.on i {
+  border-color: var(--green);
+  color: var(--green);
+}

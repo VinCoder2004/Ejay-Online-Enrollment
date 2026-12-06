@@ -92,13 +92,17 @@ const cp = () => {
   return CAMPUSES.find((c) => x.includes(c.short.toLowerCase())) || CAMPUSES[0];
 };
 const FLOW = {
-  new: ["campus", "type", "info", "reg", "gui", "med", "review"],
+  apply: ["campus", "type", "info", "photo", "exam", "confirm"],
+  enroll: ["reg", "gui", "med", "review"],
   continuing: ["reg", "med", "review"],
 };
 const LABEL = {
   campus: "Campus",
   type: "Admission",
   info: "Info",
+  photo: "Photo",
+  exam: "Exam slot",
+  confirm: "Confirm",
   reg: "Registrar",
   gui: "Guidance",
   med: "Medical",
@@ -110,6 +114,7 @@ const TYPES = {
   continuing: "Continuing Student",
 };
 const OFFICE = {
+  photo: "Application Photo",
   reg: "Registrar's Office",
   gui: "Guidance Services",
   med: "Medical Services",
@@ -125,6 +130,9 @@ const st = {
   pending: "",
   recovery: false,
   linked: false,
+  slots: null,
+  booking: null,
+  slotsErr: false,
 };
 const ORD = ["1st", "2nd", "3rd", "4th", "5th", "6th"];
 // A student last in "2nd Year, 1st Semester" enrolls for "2nd Year, 2nd Semester"; after a 2nd semester they move up a year.
@@ -150,7 +158,13 @@ const yearShow = () =>
     : st.enr?.type === "transferee"
       ? "To be assigned"
       : "1st Year";
-const flow = () => (st.enr?.type === "continuing" ? FLOW.continuing : FLOW.new);
+const stage = () => st.enr?.stage || "applying";
+const flow = () =>
+  st.enr?.type === "continuing"
+    ? FLOW.continuing
+    : stage() === "qualified"
+      ? FLOW.enroll
+      : FLOW.apply;
 const groups = () => flow().filter((k) => OFFICE[k]);
 const has = (k) => st.docs.some((d) => d.kind === k);
 
@@ -199,6 +213,9 @@ function items(g) {
           ["p2", "2x2 ID Picture", "Name written at the back"],
           ...ls,
         ],
+    photo: [
+      ["p2", "2x2 ID Picture", "Clear photo of your face, plain background"],
+    ],
     gui: [
       ["g2", "2x2 ID Picture", "One copy for Guidance"],
       ["sii", "Student Individual Inventory (SII)", "Filled-out form"],
@@ -248,6 +265,7 @@ async function loadEnrollment() {
       .eq("enrollment_id", st.enr.id);
     st.docs = r.data || [];
   }
+  await loadBooking();
 }
 async function createEnrollment() {
   for (let n = 0; n < 3; n++) {
@@ -297,6 +315,84 @@ async function save(patch) {
   st.enr = data;
 }
 const saveInfo = (p) => save({ info: { ...(st.enr.info || {}), ...p } });
+
+/* ---------- admission test booking ---------- */
+const STAGES = [
+  ["reserved", "Slot reserved"],
+  ["exam_taken", "Exam taken"],
+  ["screening", "Program screening"],
+  ["qualified", "Qualified to enroll"],
+];
+// Source: CHMSU Admission Test Guide. Edit each year.
+const EXAM_BRING = [
+  "Printed copy or screenshot of this receipt (show it to the proctor)",
+  "Your Learner's Reference Number (LRN)",
+  "Two (2) 2x2 ID pictures and glue",
+  "Black ballpen, pencil and eraser",
+  "Water tumbler",
+];
+const EXAM_NOTES = [
+  "The application form is handed out and filled out at the venue. Wait for the proctor's instructions before answering.",
+  "Your room is posted on this receipt page. Check it again before your exam date.",
+  "Your schedule is final and cannot be changed after you confirm it.",
+];
+const fmtDate = (d) =>
+  new Date(d + "T00:00:00").toLocaleDateString("en-PH", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+const fmtTime = (t) => {
+  const [h, m] = String(t).split(":").map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+};
+const mySlot = () =>
+  st.slots?.find((x) => x.id === st.enr?.info?.slot_id) || null;
+function qrImg(text) {
+  try {
+    const q = window.qrcode(0, "M");
+    q.addData(text);
+    q.make();
+    return `<img src="${q.createDataURL(4, 0)}" alt="QR code for ${esc(text)}" />`;
+  } catch {
+    return "";
+  }
+}
+async function loadSlots() {
+  const { data, error } = await sb.rpc("exam_slots_open", {
+    p_campus: st.enr?.campus,
+  });
+  st.slotsErr = !!error;
+  st.slots = error ? [] : data || [];
+}
+async function loadBooking() {
+  st.booking = null;
+  if (!st.enr || st.enr.type === "continuing") return;
+  const { data } = await sb
+    .from("exam_bookings")
+    .select("*, exam_slots(*)")
+    .eq("enrollment_id", st.enr.id)
+    .eq("status", "reserved")
+    .maybeSingle();
+  st.booking = data || null;
+}
+async function bookSlot() {
+  const { error } = await sb.rpc("book_exam_slot", {
+    p_enrollment: st.enr.id,
+    p_slot: st.enr.info?.slot_id,
+  });
+  if (error) {
+    const msg = error.message || "";
+    if (/slot_full|slot_unavailable/.test(msg)) {
+      st.slots = null;
+      toast("Sorry, that schedule is no longer available. Please pick another.");
+      go("exam");
+    } else toast("Could not confirm your slot. Check your connection and try again.");
+    throw error;
+  }
+  await loadEnrollment();
+}
 async function advance(to) {
   await save({ step: Math.max(st.enr.step, flow().indexOf(to)) });
   go(to);
@@ -393,9 +489,25 @@ function docScreen(g) {
             "Diagnosed with PTB? Present a certificate of treatment completion (TB-DOTS or your pulmonologist)",
           ].filter(Boolean)
         : [];
-  return `${head(g)}<main class="wrap"><h2>${OFFICE[g]}</h2><p class="muted">Upload a clear photo or scan (PDF, JPG or PNG, up to 5 MB). This pre-checks your documents. You still bring the originals on your schedule.</p>
+  return `${head(g)}<main class="wrap"><h2>${OFFICE[g]}</h2><p class="muted">${g === "photo" ? "Upload a clear 2x2 ID photo (JPG or PNG, up to 5 MB). It goes on your exam receipt. You still bring two printed 2x2 photos on exam day." : "Upload a clear photo or scan (PDF, JPG or PNG, up to 5 MB). This pre-checks your documents. You still bring the originals on your schedule."}</p>
   ${c && g === "reg" ? chk("irr", "I am an irregular student", st.enr.info?.irregular, "irr") : ""}<div class="list">${list.map((x) => docRow(...x)).join("")}</div>
   ${extra.length ? `<div class="notice"><strong>Good to know</strong>${bullets(extra)}</div>` : ""}<button class="btn" data-act="next" data-to="${fl[n + 1]}" ${list.every((x) => has(x[0])) ? "" : "disabled"}>CONTINUE</button></main>`;
+}
+
+function enrollCard(label) {
+  const e = st.enr;
+  if (st.linked)
+    return `<h2 class="sec">Enrollment</h2><div class="card"><h3>Continuing student enrollment</h3><p class="muted" style="margin:4px 0 14px">${e ? `Reference ${esc(e.reference)} &middot; Status: <b>${esc(e.status)}</b>` : "Upload your clearance and medical requirements, then visit the One-Stop-Shop on your assigned schedule."}</p><button class="btn sm" data-act="resume">${label}</button></div>`;
+  const sg = stage();
+  const text = !e || sg === "applying"
+    ? "Reserve your admission test slot to get your exam schedule, venue and what to bring."
+    : sg === "qualified"
+      ? "You are qualified. Upload your Registrar, Guidance and Medical requirements to finish enrollment."
+      : sg === "not_qualified"
+        ? "Your admission result is out. Open your receipt for details."
+        : "Your exam slot is reserved. Open your receipt for the schedule, venue and what to bring.";
+  const btn = !e ? "START APPLICATION" : sg === "applying" ? "CONTINUE APPLICATION" : sg === "qualified" ? (e.status === "draft" ? "CONTINUE ENROLLMENT" : "VIEW ENROLLMENT") : "VIEW EXAM RECEIPT";
+  return `<h2 class="sec">Admission &amp; enrollment</h2><div class="card"><h3>${sg === "qualified" ? "Enrollment" : "Admission test"}</h3><p class="muted" style="margin:4px 0 14px">${e ? `Reference ${esc(e.reference)} &middot; ` : ""}${text}</p><button class="btn sm" data-act="resume">${btn}</button></div>`;
 }
 
 /* ---------- screens ---------- */
@@ -408,7 +520,7 @@ const S = {
       <label class="field"><span>Password</span><span class="pw"><input id="pw" type="password" placeholder="Enter your password" autocomplete="current-password" /><button type="button" data-act="eye" aria-label="Show password">${ic("eye")}</button></span></label>
       <p class="err" id="err" role="alert"></p><button class="btn" type="submit">LOG IN</button><p class="center" style="margin-top:14px"><button type="button" class="link" data-go="forgot">Forgot password?</button></p><p class="center muted" style="margin-top:10px">First time logging in? <button type="button" class="link" data-go="activate">Activate your account</button></p></form>
       <div class="divider"><span>or</span></div>
-      <div class="promo"><h3>Qualified for admission?</h3><p>Incoming first-year students and transferees can start their enrollment here. No student account is needed yet.</p><button class="btn orange" data-act="freshman">ENROLL AS FIRST-YEAR / TRANSFEREE</button></div>
+      <div class="promo"><h3>New to CHMSU?</h3><p>Incoming first-year students and transferees can apply here and reserve an admission test slot. No student account is needed yet.</p><button class="btn orange" data-act="freshman">APPLY AS FIRST-YEAR / TRANSFEREE</button></div>
       <p class="muted center" style="margin-top:22px;font-size:11px">&copy; 2026 CHMSU Student Information System</p></section></main>`,
   forgot: () =>
     `${top("Forgot Password", "login")}<main class="wrap"><form class="card" id="forgot" novalidate><h2>Reset password</h2><p class="muted lead">Enter your registered email and we will send a reset link.</p>${field("mail", "Email Address", "email", "yourname@email.com")}<p class="err" id="err"></p><button class="btn" type="submit">SEND RESET LINK</button></form></main>`,
@@ -429,8 +541,8 @@ const S = {
         : "VIEW ENROLLMENT";
     return `<section class="hero"><div class="hero-in"><div class="bar"><div><img src="${SEAL}" alt="" />CHMSU SIS</div><button data-act="logout">Log out</button></div><p>Good day,</p><h1>${esc(p.full_name)}</h1><p>${esc(p.student_no || "")} ${p.program ? "&middot; " + esc(p.program) : ""}</p></div></section>
     <main class="wrap wide" style="margin-top:-20px"><div class="card term"><div><span>ENROLLING FOR</span><strong>${esc(yearShow())} &middot; ${esc(termShow())}</strong></div><span class="tag ok">${cp().short}</span></div>
-      <h2 class="sec">Enrollment</h2><div class="card"><h3>Continuing student enrollment</h3><p class="muted" style="margin:4px 0 14px">${e ? `Reference ${esc(e.reference)} &middot; Status: <b>${esc(e.status)}</b>` : "Upload your clearance and medical requirements, then visit the One-Stop-Shop on your assigned schedule."}</p><button class="btn sm" data-act="resume">${label}</button></div>
-      <div class="notice" style="margin-top:14px"><strong>Enrollment period: ${cp().period}</strong>Visit only on your assigned schedule at ${cp().venue}.</div>
+      ${enrollCard(label)}
+      ${st.linked || stage() === "qualified" ? `<div class="notice" style="margin-top:14px"><strong>Enrollment period: ${cp().period}</strong>Visit only on your assigned schedule at ${cp().venue}.</div>` : ""}
       <h2 class="sec">Student record</h2><div class="grid">${[
         [
           "Current standing",
@@ -448,16 +560,16 @@ const S = {
   },
 
   welcome:
-    () => `${top("First-Year & Transferee", "login")}<main class="wrap center"><img class="seal" style="box-shadow:0 0 0 3px var(--line)" src="${SEAL}" alt="" /><p class="eyebrow">WELCOME TO CHMSU</p><h2>Enrollment for qualified applicants</h2><p class="muted lead">Your progress saves automatically, so you can leave and come back.</p>
-    <div class="card kv" style="text-align:left;margin-bottom:20px">${["Choose your campus, applicant type and program", "Fill out your Student Information Sheet", "Upload Registrar, Guidance and Medical requirements", "Visit the One-Stop-Shop on your assigned schedule"].map((t, i) => `<div><span class="num o">${i + 1}</span><strong style="flex:1;text-align:left;margin-left:12px">${t}</strong></div>`).join("")}</div>
-    <div class="notice" style="text-align:left"><strong>Not admitted yet?</strong>Enrollment follows CHMSU admission (portal registration, test, screening and interview). This system does not replace it.</div><button class="btn" data-act="resume">${st.enr ? "CONTINUE ENROLLMENT" : "GET STARTED"}</button></main>`,
+    () => `${top("First-Year & Transferee", "login")}<main class="wrap center"><img class="seal" style="box-shadow:0 0 0 3px var(--line)" src="${SEAL}" alt="" /><p class="eyebrow">WELCOME TO CHMSU</p><h2>Apply and reserve your admission test</h2><p class="muted lead">Your progress saves automatically, so you can leave and come back.</p>
+    <div class="card kv" style="text-align:left;margin-bottom:20px">${["Choose your campus, applicant type and program", "Fill out your Student Information Sheet and upload your photo", "Reserve an admission test slot", "Save your receipt: it has your schedule, venue and what to bring", "If you qualify, come back to upload your enrollment requirements"].map((t, i) => `<div><span class="num o">${i + 1}</span><strong style="flex:1;text-align:left;margin-left:12px">${t}</strong></div>`).join("")}</div>
+    <div class="notice" style="text-align:left"><strong>How it works</strong>Enrollment comes after the admission test and screening. Once you qualify, you return here to finish your requirements.</div><button class="btn" data-act="resume">${st.enr ? "CONTINUE APPLICATION" : "GET STARTED"}</button></main>`,
 
   campus: () =>
-    `${head("campus")}<main class="wrap"><h2>Choose your campus</h2><p class="muted">Pick the campus where you qualified for admission.</p><div class="list">${CAMPUSES.map((c, i) => `<button class="pick ${st.enr.campus === c.name ? "sel" : ""}" data-act="campus" data-i="${i}"><span class="num">${String(i + 1).padStart(2, "0")}</span><span><strong>${c.name}</strong><small>${c.place} &middot; Enrollment ${c.period}</small></span>${ic("check")}</button>`).join("")}</div><button class="btn" data-act="next" data-to="type" ${st.enr.campus ? "" : "disabled"}>CONTINUE</button></main>`,
+    `${head("campus")}<main class="wrap"><h2>Choose your campus</h2><p class="muted">Pick the campus where you want to take the admission test.</p><div class="list">${CAMPUSES.map((c, i) => `<button class="pick ${st.enr.campus === c.name ? "sel" : ""}" data-act="campus" data-i="${i}"><span class="num">${String(i + 1).padStart(2, "0")}</span><span><strong>${c.name}</strong><small>${c.place}</small></span>${ic("check")}</button>`).join("")}</div><button class="btn" data-act="next" data-to="type" ${st.enr.campus ? "" : "disabled"}>CONTINUE</button></main>`,
 
   type: () => {
     const e = st.enr;
-    return `${head("type")}<main class="wrap"><h2>Admission details</h2><p class="muted">Enrollment is open only to applicants who qualified through CHMSU admission screening.</p>
+    return `${head("type")}<main class="wrap"><h2>Admission details</h2><p class="muted">Tell us who you are and the program you are applying for.</p>
     <h3 style="margin-top:20px">I am an</h3><div class="list" style="margin:10px 0">${[
       [
         "freshman",
@@ -471,13 +583,13 @@ const S = {
           `<button class="pick ${e.type === v ? "sel" : ""}" data-act="ptype" data-v="${v}"><span><strong>${a}</strong><small>${b}</small></span>${ic("check")}</button>`,
       )
       .join("")}</div>
-    <h3 style="margin-top:20px">Program you qualified for at ${esc(cp().short)}</h3><input class="search" placeholder="Search programs" aria-label="Search programs" /><div class="list" style="margin:10px 0">${cp()
+    <h3 style="margin-top:20px">Program you are applying for at ${esc(cp().short)}</h3><input class="search" placeholder="Search programs" aria-label="Search programs" /><div class="list" style="margin:10px 0">${cp()
       .programs.map(
         ([n, c], i) =>
           `<button class="pick ${e.program === n ? "sel" : ""}" data-act="program" data-i="${i}"><span><strong>${n}</strong>${c ? `<small>${c}</small>` : ""}</span>${ic("check")}</button>`,
       )
       .join("")}</div>
-    ${chk("qual", "I am on the official list of qualified applicants for this program", e.info?.qualified, "qual")}<button class="btn" data-act="next" data-to="info" ${e.program && e.info?.qualified ? "" : "disabled"}>CONTINUE</button></main>`;
+    <button class="btn" data-act="next" data-to="info" ${e.program ? "" : "disabled"}>CONTINUE</button></main>`;
   },
 
   info: () => {
@@ -491,6 +603,101 @@ const S = {
     <button class="btn" type="submit" style="margin-top:8px">SAVE &amp; CONTINUE</button></form></main>`;
   },
 
+  exam: () => {
+    if (!st.slots) {
+      loadSlots().then(() => st.screen === "exam" && go("exam"));
+      return `${head("exam")}<main class="wrap"><h2>Choose your exam schedule</h2><p class="muted">Loading available schedules...</p></main>`;
+    }
+    const sel = mySlot()?.id,
+      days = {};
+    st.slots.forEach((x) => (days[x.slot_date] ||= []).push(x));
+    const dates = Object.keys(days).sort();
+    return `${head("exam")}<main class="wrap"><h2>Choose your exam schedule</h2><p class="muted">Pick an open batch for the admission test at ${esc(cp().short)}. Seats are first come, first served.</p>
+    ${
+      dates.length
+        ? dates
+            .map(
+              (d) =>
+                `<h3 class="slotday">${fmtDate(d)}</h3><div class="list">${days[d]
+                  .map((x) => {
+                    const full = x.seats_left <= 0;
+                    return `<button class="pick ${sel === x.id ? "sel" : ""}" data-act="slot" data-id="${x.id}" ${full ? "disabled" : ""}><span><strong>${fmtTime(x.start_time)} - ${fmtTime(x.end_time)}</strong><small>${esc(x.venue)} &middot; ${full ? "Full" : x.seats_left + " seats left"}</small></span>${ic("check")}</button>`;
+                  })
+                  .join("")}</div>`,
+            )
+            .join("")
+        : `<div class="notice"><strong>No open schedules</strong>${st.slotsErr ? "We could not load the schedules. Check your connection and try again." : "There are no open exam slots for this campus right now. Check back later or choose another campus."}</div><button class="btn ghost" data-go="campus">CHANGE CAMPUS</button>`
+    }
+    <button class="btn" data-act="next" data-to="confirm" ${sel ? "" : "disabled"}>CONTINUE</button></main>`;
+  },
+
+  confirm: () => {
+    if (!st.slots) {
+      loadSlots().then(() => st.screen === "confirm" && go("confirm"));
+      return `${head("confirm")}<main class="wrap"><h2>Confirm your exam slot</h2><p class="muted">Loading...</p></main>`;
+    }
+    const x = mySlot(),
+      miss = missing(),
+      bad = !x || miss.length;
+    return `${head("confirm")}<main class="wrap"><h2>Confirm your exam slot</h2><p class="muted lead">Check everything below. Once you confirm, this schedule is final.</p>${summaryCard()}
+    <h2 class="sec">Your exam schedule</h2>
+    ${
+      x
+        ? `<div class="card kv"><div><span>Date</span><strong>${fmtDate(x.slot_date)}</strong></div><div><span>Time</span><strong>${fmtTime(x.start_time)} - ${fmtTime(x.end_time)}</strong></div><div><span>Venue</span><strong>${esc(x.venue)}</strong></div><div><span>Room</span><strong>Posted on your receipt</strong></div></div>`
+        : `<div class="notice"><strong>No schedule selected</strong>Go back and choose an exam slot.</div><button class="btn ghost" data-go="exam">CHOOSE A SCHEDULE</button>`
+    }
+    ${miss.length ? `<div class="notice"><strong>Still needed</strong>${bullets(miss)}</div>` : ""}
+    <div class="card" style="margin:16px 0"><h3>Bring on exam day</h3>${bullets(EXAM_BRING)}</div>
+    ${
+      st.anon
+        ? `<form class="card" id="acct" novalidate><h3>Save your application</h3><p class="muted">Create your account so you can log in later to see your receipt, room and results. We will email you a link to confirm your address.</p>${field("aemail", "Email Address", "email", "name@email.com", st.enr.info?.email || "")}${field("apw", "Password (8+ characters)", "password")}${field("apw2", "Confirm Password", "password")}<p class="err" id="err" role="alert"></p><button class="btn" type="submit" ${bad ? "disabled" : ""}>CREATE ACCOUNT &amp; CONFIRM SLOT</button></form>`
+        : `<button class="btn" data-act="book" ${bad ? "disabled" : ""}>CONFIRM MY SLOT</button>`
+    }</main>`;
+  },
+
+  admission: () => {
+    const b = st.booking,
+      x = b?.exam_slots,
+      sg = stage(),
+      ref = st.enr.reference,
+      idx = STAGES.findIndex((a) => a[0] === sg),
+      room = b?.room || x?.room || "To be posted on this page",
+      msg =
+        {
+          reserved: "Your exam slot is reserved. Come on your schedule with the items listed below.",
+          exam_taken: "Your exam is recorded. The admissions office will release the results.",
+          screening: "You moved on to program screening. Follow the instructions posted by your college.",
+          qualified: "You are qualified to enroll. Upload your enrollment requirements to continue.",
+          not_qualified: "Your admission result is out. Please contact the admissions office of your campus.",
+        }[sg] || "";
+    const track =
+      idx < 0
+        ? ""
+        : `<ol class="track">${STAGES.map(([k, l], i) => {
+            const d = i < idx || sg === "qualified";
+            return `<li class="${d ? "done" : i === idx ? "on" : ""}"><i>${d ? ic("check") : i + 1}</i>${l}</li>`;
+          }).join("")}</ol>`;
+    return `${top("Admission Test Receipt", st.anon ? "" : "dashboard")}<main class="wrap wide">
+    ${st.pending ? `<div class="notice"><strong>Confirm your email</strong>We sent a link to ${esc(st.pending)}. Open it to activate your account, then log in with that email and your password.</div>` : ""}
+    <div class="no-print">${track}<div class="notice" style="${sg === "qualified" ? "border-color:var(--green);background:var(--green-light);color:var(--green-dark)" : ""}"><strong>Status</strong>${msg}</div></div>
+    <article class="com"><div class="com-h"><img class="seal" src="${SEAL}" alt="" /><div><span>REPUBLIC OF THE PHILIPPINES</span><h2>CARLOS HILADO MEMORIAL STATE UNIVERSITY</h2><span>${esc(cp().name)}</span></div></div>
+    <div class="com-t"><strong>ADMISSION TEST RESERVATION</strong><span class="muted">${esc(termShow())}</span></div>
+    <div class="meta"><div><span>Applicant</span><strong>${esc(who())}</strong></div><div><span>Type</span><strong>${TYPES[st.enr.type]}</strong></div><div><span>Program</span><strong>${esc(st.enr.program || "-")}</strong></div><div><span>Reference</span><strong>${esc(ref)}</strong></div></div>
+    ${
+      x
+        ? `<div class="exam"><dl><dt>Date</dt><dd>${fmtDate(x.slot_date)}</dd><dt>Time</dt><dd>${fmtTime(x.start_time)} - ${fmtTime(x.end_time)}</dd><dt>Venue</dt><dd>${esc(x.venue)}</dd><dt>Room</dt><dd>${esc(room)}</dd></dl><div class="qr">${qrImg(ref)}<small>${esc(ref)}</small></div></div>`
+        : `<div class="notice"><strong>Schedule not loaded</strong>We could not load your booking details. Tap Refresh status, or check your connection.</div>`
+    }
+    <p style="margin-top:16px"><strong>Bring:</strong></p>${bullets(EXAM_BRING)}
+    <p style="margin-top:14px"><strong>Reminders:</strong></p>${bullets(EXAM_NOTES)}
+    <div class="sign"><span>Show this receipt to the proctor. It is not an Enrollment Form.</span><br><span class="stamp">${sg === "reserved" ? "RESERVED" : "ON FILE"}</span></div></article>
+    <div class="no-print" style="margin-top:16px"><button class="btn" onclick="print()">PRINT / SAVE AS PDF</button>
+    ${sg === "qualified" ? `<button class="btn orange" data-act="resume">CONTINUE TO ENROLLMENT</button>` : ""}
+    <button class="btn ghost" data-act="refresh">REFRESH STATUS</button>
+    <button class="btn ghost" ${st.anon ? 'data-act="logout"' : 'data-go="dashboard"'}>${st.anon ? "FINISH" : "GO TO DASHBOARD"}</button></div></main>`;
+  },
+
+  photo: () => docScreen("photo"),
   reg: () => docScreen("reg"),
   gui: () => docScreen("gui"),
   med: () => docScreen("med"),
@@ -593,10 +800,19 @@ async function resume() {
       toast("Could not start enrollment: " + (e?.message || "try again"));
     return;
   }
+  const e = st.enr;
+  if (e.type !== "continuing") {
+    const sg = stage();
+    if (sg !== "applying" && sg !== "qualified") return go("admission");
+    if (sg === "qualified") {
+      if (e.status !== "draft") return go("summary");
+      return go(groups().find((g) => items(g).some((x) => !has(x[0]))) || "review");
+    }
+  }
   go(
-    st.enr.status !== "draft"
+    e.status !== "draft"
       ? "summary"
-      : flow()[Math.min(st.enr.step, flow().length - 1)],
+      : flow()[Math.min(e.step, flow().length - 1)],
   );
 }
 
@@ -636,8 +852,15 @@ app.addEventListener("click", async (ev) => {
   if (a === "resume") await resume();
   if (a === "campus") {
     const c = CAMPUSES[+t.dataset.i];
-    if (c.name !== st.enr.campus)
-      await save({ campus: c.name, program: null, college: null });
+    if (c.name !== st.enr.campus) {
+      await save({
+        campus: c.name,
+        program: null,
+        college: null,
+        info: { ...(st.enr.info || {}), slot_id: null },
+      });
+      st.slots = null;
+    }
     go("campus");
   }
   if (a === "ptype") {
@@ -649,8 +872,27 @@ app.addEventListener("click", async (ev) => {
     await save({ program: n, college: c });
     go("type");
   }
+  if (a === "slot") {
+    await saveInfo({ slot_id: t.dataset.id });
+    go("exam");
+  }
+  if (a === "book") {
+    busy(t, true, "CONFIRM MY SLOT");
+    try {
+      await bookSlot();
+      go("admission");
+    } catch {
+      busy(t, false, "CONFIRM MY SLOT");
+    }
+  }
+  if (a === "refresh") {
+    await loadEnrollment();
+    go("admission");
+    toast("Status updated");
+  }
   if (a === "next") {
     t.disabled = true;
+    if (t.dataset.to === "exam") st.slots = null;
     await advance(t.dataset.to);
   }
   if (a === "submit") {
@@ -853,22 +1095,27 @@ app.addEventListener("submit", async (ev) => {
       ok = false;
     }
     if (!ok) return;
-    busy(btn, true, "CREATE ACCOUNT & SUBMIT");
+    const LBL = "CREATE ACCOUNT & CONFIRM SLOT";
+    busy(btn, true, LBL);
+    try {
+      await bookSlot();
+    } catch {
+      return busy(btn, false, LBL);
+    }
     const { error } = await sb.auth.updateUser(
       { email: em, password: pw },
       { emailRedirectTo: location.origin + location.pathname },
     );
     if (error) {
-      busy(btn, false, "CREATE ACCOUNT & SUBMIT");
-      return (err.textContent = error.message);
+      busy(btn, false, LBL);
+      err.textContent =
+        "Your slot is reserved, but we could not create the account: " +
+        error.message +
+        " Fix it and try again.";
+      return;
     }
-    try {
-      await save({ status: "submitted", step: flow().length });
-      st.pending = em;
-      go("summary");
-    } catch {
-      busy(btn, false, "CREATE ACCOUNT & SUBMIT");
-    }
+    st.pending = em;
+    go("admission");
   }
   if (id === "info") {
     const v = Object.fromEntries(
@@ -914,7 +1161,7 @@ app.addEventListener("submit", async (ev) => {
     v.irregular = $("#irregular").checked;
     busy(btn, true, "SAVE & CONTINUE");
     await saveInfo(v);
-    await advance("reg");
+    await advance(flow()[flow().indexOf("info") + 1]);
   }
 });
 
