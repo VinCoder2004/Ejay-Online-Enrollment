@@ -92,7 +92,7 @@ const cp = () => {
   return CAMPUSES.find((c) => x.includes(c.short.toLowerCase())) || CAMPUSES[0];
 };
 const FLOW = {
-  apply: ["campus", "type", "info", "photo", "exam", "confirm"],
+  apply: ["campus", "type", "info", "photo", "confirm"],
   enroll: ["reg", "gui", "med", "review"],
   continuing: ["reg", "med", "review"],
 };
@@ -101,7 +101,6 @@ const LABEL = {
   type: "Admission",
   info: "Info",
   photo: "Photo",
-  exam: "Exam slot",
   confirm: "Confirm",
   reg: "Registrar",
   gui: "Guidance",
@@ -334,7 +333,7 @@ const EXAM_BRING = [
 const EXAM_NOTES = [
   "The application form is handed out and filled out at the venue. Wait for the proctor's instructions before answering.",
   "Your room is posted on this receipt page. Check it again before your exam date.",
-  "Your schedule is final and cannot be changed after you confirm it.",
+  "Your schedule is assigned automatically and is final. It cannot be changed.",
 ];
 const fmtDate = (d) =>
   new Date(d + "T00:00:00").toLocaleDateString("en-PH", {
@@ -347,8 +346,6 @@ const fmtTime = (t) => {
   const [h, m] = String(t).split(":").map(Number);
   return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 };
-const mySlot = () =>
-  st.slots?.find((x) => x.id === st.enr?.info?.slot_id) || null;
 function qrImg(text) {
   try {
     const q = window.qrcode(0, "M");
@@ -378,17 +375,15 @@ async function loadBooking() {
   st.booking = data || null;
 }
 async function bookSlot() {
-  const { error } = await sb.rpc("book_exam_slot", {
+  const { error } = await sb.rpc("book_next_exam_slot", {
     p_enrollment: st.enr.id,
-    p_slot: st.enr.info?.slot_id,
   });
   if (error) {
-    const msg = error.message || "";
-    if (/slot_full|slot_unavailable/.test(msg)) {
+    if (/no_slots/.test(error.message || "")) {
       st.slots = null;
-      toast("Sorry, that schedule is no longer available. Please pick another.");
-      go("exam");
-    } else toast("Could not confirm your slot. Check your connection and try again.");
+      toast("No open schedule is available right now. Please check back later.");
+      go("confirm");
+    } else toast("Could not get your schedule. Check your connection and try again.");
     throw error;
   }
   await loadEnrollment();
@@ -500,12 +495,12 @@ function enrollCard(label) {
     return `<h2 class="sec">Enrollment</h2><div class="card"><h3>Continuing student enrollment</h3><p class="muted" style="margin:4px 0 14px">${e ? `Reference ${esc(e.reference)} &middot; Status: <b>${esc(e.status)}</b>` : "Upload your clearance and medical requirements, then visit the One-Stop-Shop on your assigned schedule."}</p><button class="btn sm" data-act="resume">${label}</button></div>`;
   const sg = stage();
   const text = !e || sg === "applying"
-    ? "Reserve your admission test slot to get your exam schedule, venue and what to bring."
+    ? "Apply to get your admission test schedule, venue and what to bring."
     : sg === "qualified"
       ? "You are qualified. Upload your Registrar, Guidance and Medical requirements to finish enrollment."
       : sg === "not_qualified"
         ? "Your admission result is out. Open your receipt for details."
-        : "Your exam slot is reserved. Open your receipt for the schedule, venue and what to bring.";
+        : "Your exam schedule is ready. Open your receipt for the date, venue and what to bring.";
   const btn = !e ? "START APPLICATION" : sg === "applying" ? "CONTINUE APPLICATION" : sg === "qualified" ? (e.status === "draft" ? "CONTINUE ENROLLMENT" : "VIEW ENROLLMENT") : "VIEW EXAM RECEIPT";
   return `<h2 class="sec">Admission &amp; enrollment</h2><div class="card"><h3>${sg === "qualified" ? "Enrollment" : "Admission test"}</h3><p class="muted" style="margin:4px 0 14px">${e ? `Reference ${esc(e.reference)} &middot; ` : ""}${text}</p><button class="btn sm" data-act="resume">${btn}</button></div>`;
 }
@@ -520,7 +515,7 @@ const S = {
       <label class="field"><span>Password</span><span class="pw"><input id="pw" type="password" placeholder="Enter your password" autocomplete="current-password" /><button type="button" data-act="eye" aria-label="Show password">${ic("eye")}</button></span></label>
       <p class="err" id="err" role="alert"></p><button class="btn" type="submit">LOG IN</button><p class="center" style="margin-top:14px"><button type="button" class="link" data-go="forgot">Forgot password?</button></p><p class="center muted" style="margin-top:10px">First time logging in? <button type="button" class="link" data-go="activate">Activate your account</button></p></form>
       <div class="divider"><span>or</span></div>
-      <div class="promo"><h3>New to CHMSU?</h3><p>Incoming first-year students and transferees can apply here and reserve an admission test slot. No student account is needed yet.</p><button class="btn orange" data-act="freshman">APPLY AS FIRST-YEAR / TRANSFEREE</button></div>
+      <div class="promo"><h3>New to CHMSU?</h3><p>Incoming first-year students and transferees can apply here and get an admission test schedule. No student account is needed yet.</p><button class="btn orange" data-act="freshman">APPLY AS FIRST-YEAR / TRANSFEREE</button></div>
       <p class="muted center" style="margin-top:22px;font-size:11px">&copy; 2026 CHMSU Student Information System</p></section></main>`,
   forgot: () =>
     `${top("Forgot Password", "login")}<main class="wrap"><form class="card" id="forgot" novalidate><h2>Reset password</h2><p class="muted lead">Enter your registered email and we will send a reset link.</p>${field("mail", "Email Address", "email", "yourname@email.com")}<p class="err" id="err"></p><button class="btn" type="submit">SEND RESET LINK</button></form></main>`,
@@ -560,8 +555,8 @@ const S = {
   },
 
   welcome:
-    () => `${top("First-Year & Transferee", "login")}<main class="wrap center"><img class="seal" style="box-shadow:0 0 0 3px var(--line)" src="${SEAL}" alt="" /><p class="eyebrow">WELCOME TO CHMSU</p><h2>Apply and reserve your admission test</h2><p class="muted lead">Your progress saves automatically, so you can leave and come back.</p>
-    <div class="card kv" style="text-align:left;margin-bottom:20px">${["Choose your campus, applicant type and program", "Fill out your Student Information Sheet and upload your photo", "Reserve an admission test slot", "Save your receipt: it has your schedule, venue and what to bring", "If you qualify, come back to upload your enrollment requirements"].map((t, i) => `<div><span class="num o">${i + 1}</span><strong style="flex:1;text-align:left;margin-left:12px">${t}</strong></div>`).join("")}</div>
+    () => `${top("First-Year & Transferee", "login")}<main class="wrap center"><img class="seal" style="box-shadow:0 0 0 3px var(--line)" src="${SEAL}" alt="" /><p class="eyebrow">WELCOME TO CHMSU</p><h2>Apply and get your admission test schedule</h2><p class="muted lead">Your progress saves automatically, so you can leave and come back.</p>
+    <div class="card kv" style="text-align:left;margin-bottom:20px">${["Choose your campus, applicant type and program", "Fill out your Student Information Sheet and upload your photo", "Get your admission test schedule (assigned automatically)", "Save your receipt: it has your schedule, venue and what to bring", "If you qualify, come back to upload your enrollment requirements"].map((t, i) => `<div><span class="num o">${i + 1}</span><strong style="flex:1;text-align:left;margin-left:12px">${t}</strong></div>`).join("")}</div>
     <div class="notice" style="text-align:left"><strong>How it works</strong>Enrollment comes after the admission test and screening. Once you qualify, you return here to finish your requirements.</div><button class="btn" data-act="resume">${st.enr ? "CONTINUE APPLICATION" : "GET STARTED"}</button></main>`,
 
   campus: () =>
@@ -603,55 +598,27 @@ const S = {
     <button class="btn" type="submit" style="margin-top:8px">SAVE &amp; CONTINUE</button></form></main>`;
   },
 
-  exam: () => {
-    if (!st.slots) {
-      loadSlots().then(() => st.screen === "exam" && go("exam"));
-      return `${head("exam")}<main class="wrap"><h2>Choose your exam schedule</h2><p class="muted">Loading available schedules...</p></main>`;
-    }
-    const sel = mySlot()?.id,
-      days = {};
-    st.slots.forEach((x) => (days[x.slot_date] ||= []).push(x));
-    const dates = Object.keys(days).sort();
-    return `${head("exam")}<main class="wrap"><h2>Choose your exam schedule</h2><p class="muted">Pick an open batch for the admission test at ${esc(cp().short)}. Seats are first come, first served.</p>
-    ${
-      dates.length
-        ? dates
-            .map(
-              (d) =>
-                `<h3 class="slotday">${fmtDate(d)}</h3><div class="list">${days[d]
-                  .map((x) => {
-                    const full = x.seats_left <= 0;
-                    return `<button class="pick ${sel === x.id ? "sel" : ""}" data-act="slot" data-id="${x.id}" ${full ? "disabled" : ""}><span><strong>${fmtTime(x.start_time)} - ${fmtTime(x.end_time)}</strong><small>${esc(x.venue)} &middot; ${full ? "Full" : x.seats_left + " seats left"}</small></span>${ic("check")}</button>`;
-                  })
-                  .join("")}</div>`,
-            )
-            .join("")
-        : `<div class="notice"><strong>No open schedules</strong>${st.slotsErr ? "We could not load the schedules. Check your connection and try again." : "There are no open exam slots for this campus right now. Check back later or choose another campus."}</div><button class="btn ghost" data-go="campus">CHANGE CAMPUS</button>`
-    }
-    <button class="btn" data-act="next" data-to="confirm" ${sel ? "" : "disabled"}>CONTINUE</button></main>`;
-  },
-
   confirm: () => {
     if (!st.slots) {
       loadSlots().then(() => st.screen === "confirm" && go("confirm"));
-      return `${head("confirm")}<main class="wrap"><h2>Confirm your exam slot</h2><p class="muted">Loading...</p></main>`;
+      return `${head("confirm")}<main class="wrap"><h2>Confirm your application</h2><p class="muted">Checking available schedules...</p></main>`;
     }
-    const x = mySlot(),
+    const next = st.slots.find((x) => x.seats_left > 0),
       miss = missing(),
-      bad = !x || miss.length;
-    return `${head("confirm")}<main class="wrap"><h2>Confirm your exam slot</h2><p class="muted lead">Check everything below. Once you confirm, this schedule is final.</p>${summaryCard()}
-    <h2 class="sec">Your exam schedule</h2>
+      bad = !next || miss.length;
+    return `${head("confirm")}<main class="wrap"><h2>Confirm your application</h2><p class="muted lead">Check your details. When you confirm, your admission test schedule is assigned automatically, first come, first served.</p>${summaryCard()}
+    <h2 class="sec">Admission test</h2>
     ${
-      x
-        ? `<div class="card kv"><div><span>Date</span><strong>${fmtDate(x.slot_date)}</strong></div><div><span>Time</span><strong>${fmtTime(x.start_time)} - ${fmtTime(x.end_time)}</strong></div><div><span>Venue</span><strong>${esc(x.venue)}</strong></div><div><span>Room</span><strong>Posted on your receipt</strong></div></div>`
-        : `<div class="notice"><strong>No schedule selected</strong>Go back and choose an exam slot.</div><button class="btn ghost" data-go="exam">CHOOSE A SCHEDULE</button>`
+      next
+        ? `<div class="card kv"><div><span>Earliest open batch</span><strong>${fmtDate(next.slot_date)}, ${fmtTime(next.start_time)}</strong></div><div><span>Venue</span><strong>${esc(next.venue)}</strong></div></div><p class="muted" style="margin:8px 0 0;font-size:12px">Your final schedule and room appear on your receipt. You may get a later batch if this one fills up first.</p>`
+        : `<div class="notice"><strong>No open schedules</strong>${st.slotsErr ? "We could not load the schedules. Check your connection and try again." : "There are no open exam slots for this campus right now. Check back later or choose another campus."}</div><button class="btn ghost" data-go="campus">CHANGE CAMPUS</button>`
     }
     ${miss.length ? `<div class="notice"><strong>Still needed</strong>${bullets(miss)}</div>` : ""}
     <div class="card" style="margin:16px 0"><h3>Bring on exam day</h3>${bullets(EXAM_BRING)}</div>
     ${
       st.anon
-        ? `<form class="card" id="acct" novalidate><h3>Save your application</h3><p class="muted">Create your account so you can log in later to see your receipt, room and results. We will email you a link to confirm your address.</p>${field("aemail", "Email Address", "email", "name@email.com", st.enr.info?.email || "")}${field("apw", "Password (8+ characters)", "password")}${field("apw2", "Confirm Password", "password")}<p class="err" id="err" role="alert"></p><button class="btn" type="submit" ${bad ? "disabled" : ""}>CREATE ACCOUNT &amp; CONFIRM SLOT</button></form>`
-        : `<button class="btn" data-act="book" ${bad ? "disabled" : ""}>CONFIRM MY SLOT</button>`
+        ? `<form class="card" id="acct" novalidate><h3>Save your application</h3><p class="muted">Create your account so you can log in later to see your receipt, room and results. We will email you a link to confirm your address.</p>${field("aemail", "Email Address", "email", "name@email.com", st.enr.info?.email || "")}${field("apw", "Password (8+ characters)", "password")}${field("apw2", "Confirm Password", "password")}<p class="err" id="err" role="alert"></p><button class="btn" type="submit" ${bad ? "disabled" : ""}>CREATE ACCOUNT &amp; GET MY SCHEDULE</button></form>`
+        : `<button class="btn" data-act="book" ${bad ? "disabled" : ""}>GET MY SCHEDULE</button>`
     }</main>`;
   },
 
@@ -664,7 +631,7 @@ const S = {
       room = b?.room || x?.room || "To be posted on this page",
       msg =
         {
-          reserved: "Your exam slot is reserved. Come on your schedule with the items listed below.",
+          reserved: "Your exam schedule is set. Come on your schedule with the items listed below.",
           exam_taken: "Your exam is recorded. The admissions office will release the results.",
           screening: "You moved on to program screening. Follow the instructions posted by your college.",
           qualified: "You are qualified to enroll. Upload your enrollment requirements to continue.",
@@ -853,12 +820,7 @@ app.addEventListener("click", async (ev) => {
   if (a === "campus") {
     const c = CAMPUSES[+t.dataset.i];
     if (c.name !== st.enr.campus) {
-      await save({
-        campus: c.name,
-        program: null,
-        college: null,
-        info: { ...(st.enr.info || {}), slot_id: null },
-      });
+      await save({ campus: c.name, program: null, college: null });
       st.slots = null;
     }
     go("campus");
@@ -872,17 +834,13 @@ app.addEventListener("click", async (ev) => {
     await save({ program: n, college: c });
     go("type");
   }
-  if (a === "slot") {
-    await saveInfo({ slot_id: t.dataset.id });
-    go("exam");
-  }
   if (a === "book") {
-    busy(t, true, "CONFIRM MY SLOT");
+    busy(t, true, "GET MY SCHEDULE");
     try {
       await bookSlot();
       go("admission");
     } catch {
-      busy(t, false, "CONFIRM MY SLOT");
+      busy(t, false, "GET MY SCHEDULE");
     }
   }
   if (a === "refresh") {
@@ -892,7 +850,7 @@ app.addEventListener("click", async (ev) => {
   }
   if (a === "next") {
     t.disabled = true;
-    if (t.dataset.to === "exam") st.slots = null;
+    if (t.dataset.to === "confirm") st.slots = null;
     await advance(t.dataset.to);
   }
   if (a === "submit") {
@@ -1095,7 +1053,7 @@ app.addEventListener("submit", async (ev) => {
       ok = false;
     }
     if (!ok) return;
-    const LBL = "CREATE ACCOUNT & CONFIRM SLOT";
+    const LBL = "CREATE ACCOUNT & GET MY SCHEDULE";
     busy(btn, true, LBL);
     try {
       await bookSlot();

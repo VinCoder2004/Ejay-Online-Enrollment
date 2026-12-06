@@ -17,14 +17,19 @@ If you ran an older schema.sql, also run `supabase/migration-002.sql` once (adds
 Then run `supabase/migration-003-exam-booking.sql` once (adds exam slots, bookings, the applicant `stage`, and
 protection so students cannot change their own stage/status through the API). It is safe to re-run.
 
-## Admission test booking (first-year / transferee)
-Flow: campus and program, info, photo, pick an exam slot, confirm, receipt (date, time, venue, room, QR, what to bring).
+Then run `supabase/migration-004-auto-assign.sql` once (exam schedules are assigned automatically).
+
+## Admission test scheduling (first-year / transferee)
+Flow: campus and program, info, photo, confirm. The system assigns the earliest open batch at the applicant's campus
+(first come, first served, starting at least 2 days ahead) and shows a receipt (date, time, venue, room, QR, what to bring).
 After the exam, staff move the applicant forward; only `qualified` applicants unlock the Registrar/Guidance/Medical uploads.
 
-Staff, in the Supabase table editor:
-1. `exam_slots`: add batches (campus must match exactly: `Talisay (Main) Campus`, `Alijis Campus`, `Binalbagan Campus`,
-   `Fortune Towne Campus`). One venue can have many batches; set `capacity` per batch. Close a batch with `is_open = false`.
-2. `exam_bookings.room` (per applicant) or `exam_slots.room` (whole batch): the room shows on the applicant's receipt.
+Staff, in the Supabase SQL editor / table editor:
+1. Choose the testing period per campus (campus names must match exactly: `Talisay (Main) Campus`, `Alijis Campus`,
+   `Binalbagan Campus`, `Fortune Towne Campus`):
+   `select generate_exam_slots('Alijis Campus', 'Library AVR', '2027-02-03', '2027-03-15', 100);`
+   Optional arguments: batch start times, batch length, days of the week. Close a day with `exam_slots.is_open = false`.
+2. `exam_bookings.room` (per applicant) or `exam_slots.room` (whole batch): shown on the applicant's receipt.
 3. `enrollments.stage`: `exam_taken` -> `screening` -> `qualified` (or `not_qualified`).
 
 ## Notes
