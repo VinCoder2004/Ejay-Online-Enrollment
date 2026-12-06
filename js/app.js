@@ -131,6 +131,7 @@ const st = {
   linked: false,
   slots: null,
   booking: null,
+  enrBooking: null,
   slotsErr: false,
 };
 const ORD = ["1st", "2nd", "3rd", "4th", "5th", "6th"];
@@ -356,37 +357,48 @@ function qrImg(text) {
     return "";
   }
 }
-async function loadSlots() {
+async function loadSlots(kind = "exam") {
   const { data, error } = await sb.rpc("exam_slots_open", {
     p_campus: st.enr?.campus,
+    p_kind: kind,
   });
   st.slotsErr = !!error;
   st.slots = error ? [] : data || [];
 }
 async function loadBooking() {
-  st.booking = null;
-  if (!st.enr || st.enr.type === "continuing") return;
+  st.booking = st.enrBooking = null;
+  if (!st.enr) return;
   const { data } = await sb
     .from("exam_bookings")
     .select("*, exam_slots(*)")
     .eq("enrollment_id", st.enr.id)
-    .eq("status", "reserved")
-    .maybeSingle();
-  st.booking = data || null;
+    .eq("status", "reserved");
+  const rows = data || [];
+  st.booking = rows.find((r) => (r.kind || "exam") === "exam") || null;
+  st.enrBooking = rows.find((r) => r.kind === "enrollment") || null;
 }
-async function bookSlot() {
+async function bookSlot(kind = "exam") {
   const { error } = await sb.rpc("book_next_exam_slot", {
     p_enrollment: st.enr.id,
+    p_kind: kind,
   });
   if (error) {
-    if (/no_slots/.test(error.message || "")) {
+    const none = /no_slots/.test(error.message || "");
+    if (kind === "exam" && none) {
       st.slots = null;
       toast("No open schedule is available right now. Please check back later.");
       go("confirm");
-    } else toast("Could not get your schedule. Check your connection and try again.");
+    } else if (none) toast("No enrollment day is open yet. Please check back later.");
+    else toast("Could not get your schedule. Check your connection and try again.");
     throw error;
   }
   await loadEnrollment();
+}
+function schedBlock(b, roomNote) {
+  const x = b?.exam_slots;
+  if (!x) return "";
+  const room = b.room || x.room || roomNote;
+  return `<div class="exam"><dl><dt>Date</dt><dd>${fmtDate(x.slot_date)}</dd><dt>Time</dt><dd>${fmtTime(x.start_time)} - ${fmtTime(x.end_time)}</dd><dt>Venue</dt><dd>${esc(x.venue)}</dd><dt>Room</dt><dd>${esc(room)}</dd></dl><div class="qr">${qrImg(st.enr.reference)}<small>${esc(st.enr.reference)}</small></div></div>`;
 }
 async function advance(to) {
   await save({ step: Math.max(st.enr.step, flow().indexOf(to)) });
@@ -489,6 +501,14 @@ function docScreen(g) {
   ${extra.length ? `<div class="notice"><strong>Good to know</strong>${bullets(extra)}</div>` : ""}<button class="btn" data-act="next" data-to="${fl[n + 1]}" ${list.every((x) => has(x[0])) ? "" : "disabled"}>CONTINUE</button></main>`;
 }
 
+function enrNotice() {
+  const x = st.enrBooking?.exam_slots;
+  if (x)
+    return `<div class="notice" style="margin-top:14px"><strong>Your enrollment day</strong>${fmtDate(x.slot_date)}, ${fmtTime(x.start_time)} at ${esc(x.venue)}.</div>`;
+  return st.linked || stage() === "qualified"
+    ? `<div class="notice" style="margin-top:14px"><strong>Enrollment period: ${cp().period}</strong>Visit only on your assigned schedule at ${cp().venue}.</div>`
+    : "";
+}
 function enrollCard(label) {
   const e = st.enr;
   if (st.linked)
@@ -537,7 +557,7 @@ const S = {
     return `<section class="hero"><div class="hero-in"><div class="bar"><div><img src="${SEAL}" alt="" />CHMSU SIS</div><button data-act="logout">Log out</button></div><p>Good day,</p><h1>${esc(p.full_name)}</h1><p>${esc(p.student_no || "")} ${p.program ? "&middot; " + esc(p.program) : ""}</p></div></section>
     <main class="wrap wide" style="margin-top:-20px"><div class="card term"><div><span>ENROLLING FOR</span><strong>${esc(yearShow())} &middot; ${esc(termShow())}</strong></div><span class="tag ok">${cp().short}</span></div>
       ${enrollCard(label)}
-      ${st.linked || stage() === "qualified" ? `<div class="notice" style="margin-top:14px"><strong>Enrollment period: ${cp().period}</strong>Visit only on your assigned schedule at ${cp().venue}.</div>` : ""}
+      ${enrNotice()}
       <h2 class="sec">Student record</h2><div class="grid">${[
         [
           "Current standing",
@@ -682,18 +702,27 @@ const S = {
     }</main>`;
   },
 
-  summary:
-    () => `${top("Pre-Enrollment Submitted")}<main class="wrap"><div class="ok-mark">${ic("check")}</div><p class="eyebrow center">SUBMITTED FOR VERIFICATION</p><h2 class="center">Your pre-enrollment is in</h2><p class="muted center">You are not enrolled yet. Complete the in-person steps below.</p>
+  summary: () => {
+    const b = st.enrBooking,
+      x = b?.exam_slots;
+    return `${top("Enrollment Schedule")}<main class="wrap"><div class="ok-mark">${ic("check")}</div><p class="eyebrow center">REQUIREMENTS SUBMITTED</p><h2 class="center">${x ? "Your enrollment day is set" : "Your requirements are in"}</h2><p class="muted center">You are not enrolled yet. ${x ? "Visit the university on your schedule to finish." : "Your schedule appears here once an enrollment day is open."}</p>
     ${st.pending ? `<div class="notice"><strong>Confirm your email</strong>We sent a link to ${esc(st.pending)}. Open it to activate your account, then log in with that email and your password.</div>` : ""}
     <div class="ref"><span>ENROLLMENT REFERENCE</span><strong>${esc(st.enr.reference)}</strong></div>${summaryCard()}
+    <h2 class="sec">Enrollment day</h2>
+    ${
+      x
+        ? schedBlock(b, "To be posted on this page")
+        : `<div class="notice"><strong>No schedule yet</strong>There is no open enrollment day for ${esc(cp().short)} right now.</div><button class="btn ghost" data-act="enrbook">GET MY SCHEDULE</button>`
+    }
     <h2 class="sec">Office verification</h2><div class="card kv">${groups()
       .map((g) => {
         const [c, t] = officeStatus(g);
         return `<div><span>${OFFICE[g]}</span><span class="tag ${c}">${t}</span></div>`;
       })
       .join("")}</div>
-    <h2 class="sec">Next: visit the university</h2><div class="card"><p><strong>${cp().venue}</strong></p><p class="muted" style="margin:4px 0 10px">Enrollment period: ${cp().period}. Come only on your assigned schedule. The Registrar releases your Enrollment Form there.</p>${bullets(bring())}</div>
-    <button class="btn" style="margin-top:18px" data-go="slip">VIEW PRE-ENROLLMENT SLIP</button><button class="btn ghost" ${st.anon ? 'data-act="logout"' : 'data-go="dashboard"'}>${st.anon ? "FINISH" : "GO TO DASHBOARD"}</button></main>`,
+    <h2 class="sec">Bring on your enrollment day</h2><div class="card">${bullets(bring())}<p class="muted" style="margin-top:10px">The Registrar releases your Enrollment Form there.</p></div>
+    <button class="btn" style="margin-top:18px" data-go="slip">VIEW PRE-ENROLLMENT SLIP</button><button class="btn ghost" ${st.anon ? 'data-act="logout"' : 'data-go="dashboard"'}>${st.anon ? "FINISH" : "GO TO DASHBOARD"}</button></main>`;
+  },
 
   slip: () => `${top("Pre-Enrollment Slip", "summary")}<main class="wrap wide"><article class="com"><div class="com-h"><img class="seal" src="${SEAL}" alt="" /><div><span>REPUBLIC OF THE PHILIPPINES</span><h2>CARLOS HILADO MEMORIAL STATE UNIVERSITY</h2><span>${esc(cp().name)}</span></div></div>
     <div class="com-t"><strong>PRE-ENROLLMENT SLIP</strong><span class="muted">${esc(termShow())}</span></div>
@@ -703,7 +732,7 @@ const S = {
         (g) => `<tr><td>${OFFICE[g]}</td><td>${officeStatus(g)[1]}</td></tr>`,
       )
       .join("")}</tbody></table>
-    <p style="margin-top:16px"><strong>Bring:</strong></p>${bullets(bring())}<p class="muted" style="margin-top:14px">Present this slip at ${cp().venue} on your assigned schedule.</p>
+    ${schedBlock(st.enrBooking, "To be posted")}<p style="margin-top:16px"><strong>Bring:</strong></p>${bullets(bring())}<p class="muted" style="margin-top:14px">Present this slip at ${st.enrBooking?.exam_slots?.venue || cp().venue} on ${st.enrBooking?.exam_slots ? fmtDate(st.enrBooking.exam_slots.slot_date) + ", " + fmtTime(st.enrBooking.exam_slots.start_time) : "your assigned schedule"}.</p>
     <div class="sign"><span>This is not an Enrollment Form. The Enrollment Form is released by</span><strong>Office of the University Registrar</strong><br><span class="stamp">${st.enr.status === "approved" ? "VERIFIED" : "FOR VERIFICATION"}</span></div></article>
     <div class="no-print" style="margin-top:16px"><button class="btn" onclick="print()">PRINT SLIP</button></div></main>`,
 };
@@ -857,9 +886,23 @@ app.addEventListener("click", async (ev) => {
     busy(t, true, "SUBMIT ENROLLMENT");
     try {
       await save({ status: "submitted", step: flow().length });
+      try {
+        await bookSlot("enrollment");
+      } catch {
+        /* no open enrollment day yet: the summary offers a retry */
+      }
       go("summary");
     } catch {
       busy(t, false, "SUBMIT ENROLLMENT");
+    }
+  }
+  if (a === "enrbook") {
+    busy(t, true, "GET MY SCHEDULE");
+    try {
+      await bookSlot("enrollment");
+      go("summary");
+    } catch {
+      busy(t, false, "GET MY SCHEDULE");
     }
   }
 });

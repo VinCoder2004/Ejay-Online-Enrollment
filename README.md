@@ -17,7 +17,8 @@ If you ran an older schema.sql, also run `supabase/migration-002.sql` once (adds
 Then run `supabase/migration-003-exam-booking.sql` once (adds exam slots, bookings, the applicant `stage`, and
 protection so students cannot change their own stage/status through the API). It is safe to re-run.
 
-Then run `supabase/migration-004-auto-assign.sql` once (exam schedules are assigned automatically).
+Then run `supabase/migration-004-auto-assign.sql` once (exam schedules are assigned automatically), then
+`supabase/migration-005-enrollment-day.sql` once (enrollment-day schedules for qualified applicants and continuing students).
 
 ## Admission test scheduling (first-year / transferee)
 Flow: campus and program, info, photo, confirm. The system assigns the earliest open batch at the applicant's campus
@@ -30,7 +31,9 @@ Staff, in the Supabase SQL editor / table editor:
    `select generate_exam_slots('Alijis Campus', 'Library AVR', '2027-02-03', '2027-03-15', 100);`
    Optional arguments: batch start times, batch length, days of the week. Close a day with `exam_slots.is_open = false`.
 2. `exam_bookings.room` (per applicant) or `exam_slots.room` (whole batch): shown on the applicant's receipt.
-3. `enrollments.stage`: `exam_taken` -> `screening` -> `qualified` (or `not_qualified`).
+3. Enrollment days: same `generate_exam_slots(...)` with `p_kind => 'enrollment'` (examples at the bottom of migration 005).
+   After an applicant submits their requirements they get the earliest open enrollment day (1+ day ahead) automatically.
+4. `enrollments.stage`: `exam_taken` -> `screening` -> `qualified` (or `not_qualified`).
 
 ## Notes
 - Progress saves after every step, so users can leave and resume.
